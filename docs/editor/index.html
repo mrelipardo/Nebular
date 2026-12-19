@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+  <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Nebular — Web Editor</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 12px; }
+    </style>
+  </head>
+  <body>
+    <h1>Nebular — Web Editor</h1>
+    <div class="container">
+      <h1>Nebular — Web Editor</h1>
+      <div class="top-row">
+        <div class="panel" style="flex: 0 0 420px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <div class="device-row">
+              <strong style="margin-right:8px">MIDI Output</strong>
+              <select id="midi-out"></select>
+              <button id="refresh-midi">Refresh</button>
+            <div style="font-size:12px;color:var(--muted)">Status: <span id="midi-status">disconnected</span></div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <div style="flex:1">
+              <label style="font-size:12px;color:var(--muted)">Send Enabled</label>
+              <div style="margin-top:6px"><input type="checkbox" id="send-enabled" checked></div>
+            <div style="flex:1">
+              <label style="font-size:12px;color:var(--muted)">Channel</label>
+              <div style="margin-top:6px"><input id="midi-channel" type="number" min="1" max="16" value="1" style="width:72px;padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.03);background:#071022;color:#d8eefc"></div>
+            <hr style="border:none;height:8px">
+            <div style="font-size:13px;color:var(--muted);margin-bottom:6px">Controls</div>
+            <div class="controls">
+              <div class="knob">
+                <label for="pot-wave">Wave</label>
+                <input id="pot-wave" type="range" min="0" max="127" value="64">
+              <div class="knob">
+                <label for="pot-lfo">LFO</label>
+                <input id="pot-lfo" type="range" min="0" max="127" value="64">
+              <div class="knob">
+                <label for="pot-arp">Arp</label>
+                <input id="pot-arp" type="range" min="0" max="127" value="64">
+            <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+              <div class="toggles">
+                <label style="font-size:12px;color:var(--muted);margin-right:6px">Shift</label>
+                <label><input type="radio" name="shift" value="0" checked>Off</label>
+                <label><input type="radio" name="shift" value="1">On</label>
+              </div>
+              <div class="toggles">
+                <label style="font-size:12px;color:var(--muted);margin-right:6px">Glide</label>
+                <label><input type="radio" name="glide" value="0" checked>Off</label>
+                <label><input type="radio" name="glide" value="1">On</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" style="flex:1">
+            <div style="font-size:13px;color:var(--muted);margin-bottom:8px">Touch Pads</div>
+            <div class="touchgrid" id="touch-grid">
+              <!-- 12 pads -->
+            </div>
+          </div>
+        </div>
+        <div class="footer">
+          <div style="flex:1">
+            <div style="font-size:13px;color:var(--muted);margin-bottom:6px">Message Log</div>
+            <div class="log" id="log"></div>
+          </div>
+          <div style="width:240px">
+            <div style="font-size:13px;color:var(--muted);margin-bottom:6px">Quick Actions</div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              <button id="all-notes-off">All Notes Off</button>
+              <button id="panic">Panic (All CC 0)</button>
+              <div style="font-size:12px;color:var(--muted);margin-top:6px">Last message: <span id="last-msg">—</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <script>
+        // Mapping
+        const PAD_COUNT = 12;
+  const PAD_BASE_NOTE = 36; // C2 upwards
+  const CC = {WAVE:20,LFO:21,ARP:22,SHIFT:23,GLIDE:24};
+
+  // UI refs
+  const outSel = document.getElementById('midi-out');
+  const midiStatus = document.getElementById('midi-status');
+  const sendEnabled = document.getElementById('send-enabled');
+  const channelInput = document.getElementById('midi-channel');
+  const logEl = document.getElementById('log');
+  const lastMsg = document.getElementById('last-msg');
+
+  let midi = null;
+  let outputs = [];
+
+  function log(s){
+          const t = new Date().toLocaleTimeString();
+          logEl.innerText = `[${t}] ${s}\n` + logEl.innerText;
+        }
+  function toChannelByte(ch){ return Math.max(0,Math.min(15, (ch|0)-1)); }
+
+  function sendRaw(bytes){
+          const ch = toChannelByte(channelInput.value);
+          if(!sendEnabled.checked){ log('Send disabled, skipping: '+bytes.join(',')); return; }
+          const sel = outSel.value;
+          const out = outputs.find(o=>o.id===sel) || outputs[0];
+          if(!out){ log('No MIDI output selected'); return; }
+          // If message is channel message, ensure channel nibble matches selected channel
+          const msg = bytes.slice();
+          if(msg.length && (msg[0] & 0xF0) !== 0xF0){
+            msg[0] = (msg[0] & 0xF0) | ch;
+          out.send(msg);
+          lastMsg.innerText = msg.join(',');
+          log('Sent: ' + msg.join(','));
+  }
+
+  function sendCC(cc, val){ sendRaw([0xB0, cc & 0x7F, val & 0x7F]); }
+  function sendNoteOn(note, vel=100){ sendRaw([0x90, note & 0x7F, vel & 0x7F]); }
+  function sendNoteOff(note){ sendRaw([0x80, note & 0x7F, 0]); }
+
+  // Setup pads
+        const grid = document.getElementById('touch-grid');
+        for(let i=0;i<PAD_COUNT;i++){
+          const el = document.createElement('div');
+          el.className='pad';
+          el.dataset.idx = i;
+          el.innerText = PAD_BASE_NOTE + i;
+          grid.appendChild(el);
+          // pointer events for mouse/touch
+          const note = PAD_BASE_NOTE + i;
+          let pressed=false;
+          el.addEventListener('pointerdown', (e)=>{ e.preventDefault(); pressed=true; el.classList.add('active'); sendNoteOn(note,127); });
+          window.addEventListener('pointerup', (e)=>{ if(pressed){ pressed=false; el.classList.remove('active'); sendNoteOff(note); } });
+          // also support keyboard (1..9, q..)
+        }
+
+        // Pot controls
+        function wirePot(id, cc){
+          const el = document.getElementById(id);
+          let last = el.value;
+          el.addEventListener('input', ()=>{
+            const v = Number(el.value)|0;
+            if(v===last) return;
+            last = v;
+            sendCC(cc, v);
+          });
+        }
+  wirePot('pot-wave', CC.WAVE);
+  wirePot('pot-lfo', CC.LFO);
+  wirePot('pot-arp', CC.ARP);
+
+  // Radios
+  document.querySelectorAll('input[name=shift]').forEach(r=>r.addEventListener('change', ()=>{
+          const v = Number(document.querySelector('input[name=shift]:checked').value);
+          sendCC(CC.SHIFT, v?127:0);
+        }));
+        document.querySelectorAll('input[name=glide]').forEach(r=>r.addEventListener('change', ()=>{
+          const v = Number(document.querySelector('input[name=glide]:checked').value);
+          sendCC(CC.GLIDE, v?127:0);
+  }));
+
+  // Quick actions
+        document.getElementById('all-notes-off').addEventListener('click', ()=>{
+          // send All Notes Off (Control Change 123)
+          sendCC(123,0);
+        });
+        document.getElementById('panic').addEventListener('click', ()=>{
+          // Reset important CCs to 0
+          [CC.WAVE,CC.LFO,CC.ARP,CC.SHIFT,CC.GLIDE].forEach(cc=>sendCC(cc,0));
+        });
+
+        // MIDI setup
+        async function refreshMIDIAccess(){
+          try{
+            midi = await navigator.requestMIDIAccess();
+            outputs = [];
+            for(const out of midi.outputs.values()) outputs.push(out);
+            outSel.innerHTML = '';
+            outputs.forEach(o=>{
+              const opt = document.createElement('option'); opt.value=o.id; opt.innerText = o.name || o.id; outSel.appendChild(opt);
+            });
+            midiStatus.innerText = outputs.length? 'ready' : 'no outputs';
+            log('MIDI access refreshed, outputs: ' + outputs.length);
+          }catch(err){
+            midiStatus.innerText = 'error'; log('MIDI error: '+err.message);
+          }
+        }
+  document.getElementById('refresh-midi').addEventListener('click', refreshMIDIAccess);
+
+  // Initialize
+  if(navigator.requestMIDIAccess){ refreshMIDIAccess(); }
+  else { log('WebMIDI not supported in this browser'); midiStatus.innerText='unsupported'; }
+
+  // Helper: auto-send CC when selecting channel changes
+        channelInput.addEventListener('change', ()=>{ log('Channel set to '+channelInput.value); });
+
+      </script>
+  </body>
+  </html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Nebular — Editor (NexusUI)</title>
+    <style>
+      body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:18px;background:#0f1720;color:#e6eef8}
+      header{display:flex;align-items:center;gap:12px}
+      h1{font-size:16px;margin:0}
+      .row{display:flex;gap:18px;margin-top:18px;align-items:center}
+      .controls{display:flex;gap:18px;align-items:center}
+      #log{margin-top:20px;background:#071021;border-radius:6px;padding:12px;height:140px;overflow:auto;font-size:13px}
+      .note{color:#99a9c6;font-size:13px}
+    </style>
+  </head>
+  <body>
+    <header>
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect width="24" height="24" rx="4" fill="#ffcc33"/></svg>
+      <div>
+        <h1>Nebular — Live Editor (NexusUI)</h1>
+        <div class="note">A minimal editor using NexusUI. Served from <strong>docs/editor/</strong>.</div>
+      </div>
+    </header>
+
+    <div class="row">
+      <div id="dial1" style="width:120px;height:120px"></div>
+      <div id="slider1" style="width:220px;height:60px"></div>
+      <div id="button1" style="width:80px;height:40px"></div>
+      <div style="min-width:220px">
+        <div id="meter1" style="width:220px;height:50px"></div>
+      </div>
+    </div>
+
+    <div id="log"></div>
+
+    <!-- NexusUI from jsDelivr -->
+    <script src="https://cdn.jsdelivr.net/npm/nexusui@2.0.10/dist/NexusUI.min.js"></script>
+    <script>
+      const log = (t)=>{
+        const d = document.getElementById('log');
+        d.innerText = (new Date()).toLocaleTimeString() + ' — ' + t + '\n' + d.innerText;
+      };
+
+      // create controls
+      const dial = new Nexus.Dial('#dial1', {size: [120,120], min: 0, max: 127, step: 1});
+      const slider = new Nexus.Slider('#slider1', {size: [220,60], min: 0, max: 1023});
+      const btn = new Nexus.Toggle('#button1', {size:[80,40]});
+      const meter = new Nexus.Meter('#meter1', {size:[220,50], min:0, max:127});
+
+      dial.on('change', v=>{ log('Dial: '+v); /* send to synth via WebSocket/MIDI here */ });
+      slider.on('change', v=>{ log('Slider: '+Math.round(v)); });
+      btn.on('change', v=>{ log('Button: '+v); });
+
+      // demo: animate meter from dial
+      dial.on('change', v=>{ meter.setValue(v); });
+
+      // helpful hint
+      log('Editor ready — use controls to generate events.');
+    </script>
+  </body>
+</html>
